@@ -4,7 +4,7 @@ import redis
 import requests
 from PIL import Image
 
-r = redis.Redis(decode_responses=True)
+r = redis.Redis(host=os.getenv("REDIS_HOST", "127.0.0.1"), password=os.getenv("REDIS_PASSWORD"), decode_responses=True)
 os.makedirs("thumbnails", exist_ok=True)
 print("Worker ready", flush=True)
 

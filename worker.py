@@ -11,10 +11,21 @@ r = redis.Redis(host=os.getenv("REDIS_HOST", "127.0.0.1"), password=os.getenv("R
 os.makedirs("thumbnails", exist_ok=True)
 WORKER = f"{socket.gethostname()}:{os.getpid()}"
 DELAY = float(os.getenv("JOB_DELAY", "0"))
+MAX_TRIES = 3
 
 def heartbeat(job_id, stop):
     while not stop.wait(3):
         r.set(f"heartbeat:{job_id}", WORKER, ex=10)
+
+def finish(job_id, fields=None, move_to=None):
+    pipe = r.pipeline()  # all these steps happen together
+    if fields:
+        pipe.hset(f"job:{job_id}", mapping=fields)
+    pipe.lrem("processing", 1, job_id)
+    pipe.delete(f"heartbeat:{job_id}")
+    if move_to:
+        pipe.lpush(move_to, job_id)
+    pipe.execute()
 
 print("Worker ready", flush=True)
 while True:
@@ -22,11 +33,20 @@ while True:
     if job_id is None:
         continue
     key = f"job:{job_id}"
+    if r.hget(key, "status") == "done":  # already finished, don't redo it
+        finish(job_id)
+        continue
+    tries = r.hincrby(key, "tries", 1)
+    if tries > MAX_TRIES:
+        finish(job_id, {"status": "failed"}, "dead")
+        continue
     r.set(f"heartbeat:{job_id}", WORKER, ex=10)
     stop = threading.Event()
-    threading.Thread(target=heartbeat, args=(job_id, stop), daemon=True).start()
+    beat = threading.Thread(target=heartbeat, args=(job_id, stop), daemon=True)
+    beat.start()
     r.hset(key, mapping={"status": "running", "worker": WORKER})
-    print(f"Started {job_id}", flush=True)
+    print(f"Started {job_id} try {tries}", flush=True)
+    fields, move_to = {"status": "done"}, None
     try:
         time.sleep(DELAY)
         res = requests.get(r.hget(key, "url"), timeout=20)
@@ -34,10 +54,11 @@ while True:
         img = Image.open(io.BytesIO(res.content)).convert("RGB")
         img.thumbnail((200, 200))
         img.save(f"thumbnails/{job_id}.jpg")
-        r.hset(key, "status", "done")
     except Exception as e:
-        r.hset(key, mapping={"status": "failed", "error": str(e)})
+        again = tries < MAX_TRIES
+        fields = {"status": "queued" if again else "failed", "error": str(e)}
+        move_to = "jobs" if again else "dead"
     stop.set()
-    r.lrem("processing", 1, job_id)
-    r.delete(f"heartbeat:{job_id}")
-    print(f"Finished {job_id}", flush=True)
+    beat.join()
+    finish(job_id, fields, move_to)
+    print(f"Finished {job_id}: {fields['status']}", flush=True)

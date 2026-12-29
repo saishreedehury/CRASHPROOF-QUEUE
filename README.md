@@ -1,5 +1,5 @@
 # CrashProof Job Queue
-**Live dashboard:** http://13.70.62.111:8000 (only works while the demo VMs are running)
+**Live dashboard:** http://13.70.62.111:8000 
 
 A background job queue that makes image thumbnails and recovers jobs when a worker crashes.
 

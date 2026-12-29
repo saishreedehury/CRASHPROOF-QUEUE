@@ -11,7 +11,7 @@ You send an image link. The API replies with a job ID straight away, and a worke
 |---|---|---|---|
 | Counter taking orders | API (FastAPI) | `app.py` | vm-s |
 | Order slips | Redis | | vm-s |
-| Cooks | 3 workers | `worker.py` | vm-wr |
+| Cooks | 3 workers | `worker.py` | 2 on vm-wr, 1 on vm-s |
 | Manager | Supervisor | `supervisor.py` | vm-s |
 | Order display screen | Dashboard | `app.py` | vm-s |
 
@@ -21,7 +21,7 @@ You send an image link. The API replies with a job ID straight away, and a worke
 flowchart LR
     U[User] -->|POST /jobs| A[API - vm-s]
     A --> R[(Redis - vm-s)]
-    R --> W[3 workers - vm-wr]
+    R --> W[3 workers: 2 on vm-wr, 1 on vm-s]
     W -->|status and heartbeat| R
     S[Supervisor - vm-s] -->|requeues silent jobs| R
     A --> D[Dashboard]
@@ -32,7 +32,7 @@ flowchart LR
 1. `POST /jobs` creates an ID, saves the job as `queued` and pushes the ID to the `jobs` list.
 2. A free worker moves the ID from `jobs` to `processing` in one step (`BLMOVE`), so it is never in neither list.
 3. The worker adds 1 to `tries`, starts a heartbeat and marks the job `running`.
-4. It downloads the image and saves the thumbnail in `thumbnails/`.
+4. It downloads the image and saves the thumbnail in Redis (`thumb:<id>`).
 5. It sets the final status, removes the job from `processing` and deletes the heartbeat, all in one Redis transaction.
 
 ## What is stored in Redis
@@ -42,7 +42,8 @@ flowchart LR
 | `jobs` | list | IDs waiting |
 | `processing` | list | IDs being worked on |
 | `dead` | list | IDs that failed for good |
-| `job:<id>` | hash | `status`, `url`, `tries`, `worker`, `error` |
+| `job:<id>` | hash | `status`, `type`, `url`, `tries`, `worker`, `error` |
+| `thumb:<id>`, `report:<id>` | string | the result, one per job |
 | `heartbeat:<id>` | string | worker name, expires after 10s |
 
 ## Crash recovery
@@ -55,9 +56,15 @@ flowchart LR
 
 There are two different recoveries: **systemd** restarts the dead worker process, and the **supervisor** rescues the unfinished job.
 
+## Curve ball: slow report jobs
+
+`POST /jobs?type=report` creates a job that takes 3 minutes. With a fixed lease, another worker would take it over while the first is still working. Here the lease is a 10s heartbeat that a background thread renews every 3s for as long as the job runs. A long job keeps its lease, and a killed worker stops renewing it, so the crash is still noticed within about 20s. The timeout was not raised.
+
+Trade-off: a worker that hangs but stays alive keeps renewing, so its job is not taken over.
+
 ## Retries and the dead list
 
-- Each job gets 3 tries. After the third failure it is marked `failed` and moved to `dead`.
+- Each job gets 3 tries. A failed attempt shows `failed` and is queued again. After the third it is marked `dead` and moved to the `dead` list.
 - `tries` is counted when a job is picked up, so a job that keeps crashing workers also stops after 3 tries.
 - A job already marked `done` is skipped.
 
@@ -65,9 +72,11 @@ There are two different recoveries: **systemd** restarts the dead worker process
 
 | Request | What it does |
 |---|---|
-| `POST /jobs?url=<image url>` | adds a job and returns its ID |
+| `POST /jobs?url=<image url>` | adds a thumbnail job and returns its ID |
+| `POST /jobs?type=report` | adds a 3-minute report job |
+| `GET /jobs/{id}/thumbnail` | returns the thumbnail |
 | `GET /jobs/{id}` | shows the job's details |
-| `GET /stats` | shows queue counts and busy workers |
+| `GET /stats` | shows queue counts and which worker runs what |
 | `GET /` | live dashboard, refreshes every 2s |
 
 ## Running it
@@ -111,15 +120,18 @@ To make a crash easy to test, set `JOB_DELAY` (seconds) on a worker, send a job 
 
 About 2.9x faster with 3 workers. The time includes submitting the jobs.
 
+## At-least-once, not exactly-once
+
+At-least-once means no accepted job is silently dropped: it runs one or more times until it is done or dead. This system is **not** exactly-once, because a worker can die after saving the result but before marking the job done, and the job then runs again. The result stays correct since it is written to the same key (idempotent).
+
 ## Design choices
 
 - **Why a queue?** The user gets a reply immediately instead of waiting for the download and resize.
 - **Why Redis?** Both machines can reach it, and it has atomic list operations.
-- **Can a job run twice?** Yes, for example if a worker dies after saving the thumbnail but before marking the job done. Running it again only overwrites the same file. This is called at-least-once processing.
 
 ## Limitations
 
 - Redis and the supervisor run on a single VM, so it is a single point of failure.
-- Thumbnails are stored on the worker VM's disk.
+- Results are stored in Redis memory and never expire.
 - The API has no login and will fetch any URL it is given.
 - `/stats` scans every job key, so it gets slower as jobs pile up.

@@ -25,7 +25,7 @@ while True:
             silent.add(job_id)  # give it one more check
             continue
         key = f"job:{job_id}"
-        if r.hget(key, "status") in ("done", "failed"):
+        if r.hget(key, "status") in ("done", "dead"):
             r.lrem("processing", 1, job_id)
         elif requeue(keys=["processing", "jobs", key], args=[job_id]):
             print(f"Requeued {job_id}", flush=True)

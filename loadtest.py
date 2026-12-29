@@ -10,9 +10,10 @@ print("500 jobs sent")
 
 while True:
     s = requests.get(f"{API}/stats").json()
-    if s["waiting"] == 0 and s["processing"] == 0:
+    if s["queued"] == 0 and s["running"] == 0:
         break
     time.sleep(2)
 
-print("seconds:", round(time.time() - start))
-print("done:", s["done"] - before["done"], "failed:", s["failed"] - before["failed"])
+seconds = time.time() - start
+print("seconds:", round(seconds), "jobs per minute:", round(500 * 60 / seconds))
+print("done:", s["done"] - before["done"], "dead:", s["dead"] - before["dead"])

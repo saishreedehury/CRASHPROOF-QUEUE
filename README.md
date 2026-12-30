@@ -113,10 +113,10 @@ To make a crash easy to test, set `JOB_DELAY` (seconds) on a worker, send a job 
 .venv/bin/python loadtest.py
 ```
 
-| Workers | Time | Jobs per second |
+| Workers | Time | Jobs per minute |
 |---|---|---|
-| 1 | 162 s | 3.1 |
-| 3 | 56 s | 8.9 |
+| 1 | 161 s | 187 |
+| 3 | 56 s | 536 |
 
 About 2.9x faster with 3 workers. The time includes submitting the jobs.
 
